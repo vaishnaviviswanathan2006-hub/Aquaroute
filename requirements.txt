@@ -1,0 +1,10 @@
+streamlit>=1.37
+numpy
+scipy
+pandas
+pillow
+onnxruntime
+opencv-python-headless
+rasterio
+folium
+streamlit-folium

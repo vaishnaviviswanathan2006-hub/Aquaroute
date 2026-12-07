@@ -1,0 +1,7 @@
+# only needed to run prepare_osm.py once (not for the deployed app)
+rasterio
+geopandas
+osmnx
+shapely
+scipy
+numpy

@@ -1,0 +1,4 @@
+Copy these from Google Drive (MyDrive/aquaroute/ and MyDrive/aquaroute/app_outputs/) into this folder:
+  flood_risk.tif, drain_deficit.tif, real_dem.tif, area.jpg, stats.json, test_metrics.json, sample.jpg
+Then run prepare_osm.py once to create osm_layers.npz here.
+(The app finds each file by name anywhere inside the project, so the exact subfolder does not matter.)

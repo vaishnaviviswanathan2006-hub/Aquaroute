@@ -1,0 +1,8 @@
+{
+  "impervious_pct": 34.8,
+  "high_risk_pct": 8.7,
+  "deficit_pct_of_high_risk": 91.0,
+  "drain_features_in_osm": 1,
+  "data_gap": true,
+  "note": "OpenStreetMap maps very few drains here, so the deficit is indicative only."
+}
