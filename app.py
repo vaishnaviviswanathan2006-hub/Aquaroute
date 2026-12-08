@@ -15,6 +15,7 @@ import streamlit as st
 from PIL import Image, ImageOps
 
 import core
+import inbox as tg
 
 st.set_page_config(page_title="AquaRoute", page_icon="🌊", layout="wide")
 
@@ -45,10 +46,39 @@ if "eng" not in st.session_state:
     fresh()
 eng = st.session_state.eng
 
+
+# ---------------------------------------------------------------- Telegram inbox (live photo feed)
+def tg_secrets():
+    """(bot token, approved chat ids) from the app's Secrets, or None if not set up."""
+    try:
+        return str(st.secrets["TELEGRAM_BOT_TOKEN"]), str(st.secrets.get("TELEGRAM_ALLOWED_CHATS", ""))
+    except Exception:
+        return None
+
+
+@st.cache_resource(show_spinner=False)
+def _make_inbox(token, allowed):
+    return tg.TelegramInbox(token, allowed)
+
+
+def get_inbox():
+    cfg = tg_secrets()
+    return _make_inbox(*cfg) if cfg else None
+
+
+@st.fragment(run_every=4)
+def tg_watcher(box):
+    """Checks Telegram every 4 seconds; when new photos arrive, re-runs the whole dashboard."""
+    box.poll()
+    if box.total > st.session_state.get("tg_cursor", 0):
+        st.rerun(scope="app")
+    when = time.strftime("%H:%M:%S", time.localtime(box.last_time)) if box.last_time else "none yet"
+    st.caption(f"Listening to Telegram. {box.total} photo(s) received so far, last at {when}.")
+
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("Frames come from")
-    mode = st.radio("Source", ["Replay (stored frames)", "Upload photos", "Camera"], label_visibility="collapsed")
+    mode = st.radio("Source", ["Replay (stored frames)", "Upload photos", "Camera", "Telegram inbox (live)"], label_visibility="collapsed")
     st.header("Settings")
     share = st.slider("High-risk share of area (%)", 2.0, 20.0, float(round(proj.high_share_default, 1)), 0.1)
     use_obs = st.toggle("Let drone-seen water raise risk (experimental)", value=False)
@@ -78,6 +108,29 @@ elif mode == "Camera":
     cam = st.camera_input("Take a photo")
     files = [cam] if cam else []
 
+tg_box = None
+if mode == "Telegram inbox (live)":
+    tg_box = get_inbox()
+    if tg_box is None:
+        st.info("Telegram is not set up yet. In Telegram, message @BotFather and send /newbot to get a token. "
+                "Then open this app's Settings > Secrets and add two lines:\n\n"
+                "TELEGRAM_BOT_TOKEN = \"your token\"\n\nTELEGRAM_ALLOWED_CHATS = \"\"\n\n"
+                "Send any message to your bot: it replies with your chat id. Put that number in "
+                "TELEGRAM_ALLOWED_CHATS and save. See the README for the full steps.")
+    else:
+        if "tg_cursor" not in st.session_state:
+            st.session_state.tg_cursor = tg_box.total          # only new photos, not old ones
+        st.caption(f"Bot: @{tg_box.bot_name or 'unknown'}. Send photos to it as a File (paperclip, then File) "
+                   "to keep GPS, or add a caption like: 13.0625, 80.2762, 90 (latitude, longitude, height in m).")
+        if tg_box.last_error:
+            st.warning(f"Telegram problem: {tg_box.last_error}")
+        if tg_box.unknown_chat and not tg_box.allowed:
+            st.warning(f"A message came from chat id {tg_box.unknown_chat}. If that is you, put this number in "
+                       "TELEGRAM_ALLOWED_CHATS in the app Secrets.")
+        tg_watcher(tg_box)
+        if st.button("Load the last 20 photos"):
+            st.session_state.tg_cursor = max(0, tg_box.total - 20)
+
 
 def file_key(f):
     return hashlib.md5(f.getvalue()).hexdigest()
@@ -95,6 +148,8 @@ else:
     if st.button("↺ Clear all frames"):
         fresh(done=[file_key(f) for f in files])  # do not re-add the photos that are still in the box
         eng = st.session_state.eng
+        if tg_box is not None:
+            st.session_state.tg_cursor = tg_box.total
 
 tabs = st.tabs(["Overview", "Priority zones", "Land cover", "Web map", "Method and data quality"])
 overview_slot = tabs[0].empty()
@@ -190,6 +245,19 @@ if mode == "Replay (stored frames)":
     elif st.session_state.idx:
         status.info(f"{st.session_state.idx} of {len(replay)} frames processed.")
 else:
+    def place_photo(rgb, meta, name):
+        """Put one photo on the map. meta = {lat, lon, alt, how} or None (then the sidebar location is used)."""
+        if meta:
+            lat, lon = meta["lat"], meta["lon"]
+            alt = meta.get("alt") or in_alt
+            how = meta.get("how", "GPS from the photo")
+        else:
+            lat, lon, alt, how = in_lat, in_lon, in_alt, "sidebar location (no GPS)"
+        rect = core.footprint_rect(proj, lat, lon, alt, rgb.shape[1], rgb.shape[0], in_fov)
+        with st.spinner("Segmenting..."):
+            ok = add(rgb, rect, name)
+        return f"{name}: placed using {how}, height {alt:.0f} m." if ok else None
+
     notes = []
     for f in files:
         key = file_key(f)
@@ -200,20 +268,19 @@ else:
         img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
         if max(img.size) > 1600:
             img.thumbnail((1600, 1600))
-        rgb = np.array(img)
         meta = core.read_photo_meta(data)
         if meta:
-            lat, lon = meta["lat"], meta["lon"]
-            alt = meta["alt"] if meta["alt"] else in_alt
-            how = "GPS from the photo"
-        else:
-            lat, lon, alt, how = in_lat, in_lon, in_alt, "sidebar location (the photo has no GPS)"
-        rect = core.footprint_rect(proj, lat, lon, alt, rgb.shape[1], rgb.shape[0], in_fov)
-        name = getattr(f, "name", None) or "camera photo"
-        with st.spinner("Segmenting..."):
-            ok = add(rgb, rect, name)
-        if ok:
-            notes.append(f"{name}: placed using {how}, height {alt:.0f} m.")
+            meta["how"] = "GPS from the photo"
+        note = place_photo(np.array(img), meta, getattr(f, "name", None) or "camera photo")
+        if note:
+            notes.append(note)
+    if tg_box is not None:
+        new_items, st.session_state.tg_cursor = tg_box.since(st.session_state.tg_cursor)
+        for it in new_items:
+            img = Image.open(io.BytesIO(it["data"])).convert("RGB")
+            note = place_photo(np.array(img), it["meta"], "telegram " + it["name"])
+            if note:
+                notes.append(note)
     if notes:
         status.info("  \n".join(notes))
 
